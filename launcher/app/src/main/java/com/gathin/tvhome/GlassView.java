@@ -21,7 +21,7 @@ public class GlassView extends View {
     /** Room around the slab (dp) for the glow, and for the halo once showHalo is on; owners size the view with it. */
     static final float GLOW_DP = 6, HALO_DP = 30;
 
-    private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path tile = new Path();
     private boolean haloOn;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -35,6 +35,9 @@ public class GlassView extends View {
     private int glowRgb = 0xFFFFFF;
     /** Glow strength: the white glow stays faint, a coloured one needs more alpha to read as warm light. */
     private int glowAlpha = 0x30;
+    /** glass_style rim or halo: no sheen and no fill, only the crisp rim (and, for halo, a lighter outer glow). */
+    private boolean flat;
+    private boolean halo;
 
     public GlassView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -44,8 +47,8 @@ public class GlassView extends View {
         rim.setStrokeWidth(1.5f * density);
         rim.setColor(0xCCFFFFFF);
         glow.setStyle(Paint.Style.STROKE);
-        halo.setColor(0x40FFFFFF);
-        halo.setMaskFilter(new BlurMaskFilter(12f * density, BlurMaskFilter.Blur.NORMAL));
+        haloPaint.setColor(0x40FFFFFF);
+        haloPaint.setMaskFilter(new BlurMaskFilter(12f * density, BlurMaskFilter.Blur.NORMAL));
         // Cache the slab as a texture. Moves and fades only change translation and alpha, so the GPU can
         // move it without replaying clipPath and the glow on every frame. That path is
         // software-rendered on the MT5895 and is what makes the highlight crawl.
@@ -66,6 +69,14 @@ public class GlassView extends View {
                     b = ((glowRgb & 0xFF) + 255 * 2) / 3;
             rim.setColor(0xE6000000 | (r << 16) | (g << 8) | b);
         }
+        invalidate();
+    }
+
+    /** One of Config's GLASS_* styles. */
+    void setStyle(String style) {
+        flat = Config.GLASS_RIM.equals(style) || Config.GLASS_HALO.equals(style);
+        halo = Config.GLASS_HALO.equals(style);
+        rim.setStrokeWidth((flat ? 2f : 1.5f) * density);
         invalidate();
     }
 
@@ -107,17 +118,28 @@ public class GlassView extends View {
             canvas.clipOutPath(tile);
             float spread = 4f * density;
             canvas.drawRoundRect(rect.left - spread, rect.top - spread, rect.right + spread, rect.bottom + spread,
-                    radius + spread, radius + spread, halo);
+                    radius + spread, radius + spread, haloPaint);
             canvas.restore();
         }
 
-        // Outer glow: three widening, fading strokes. The hardware layer caches the result, so
-        // they cost one draw, not one per frame of a fade.
-        for (int i = 1; i <= 3; i++) {
-            glow.setStrokeWidth(i * 2f * density);
-            glow.setColor((glowAlpha / i) << 24 | glowRgb);
-            float o = i * density;
-            canvas.drawRoundRect(rect.left - o, rect.top - o, rect.right + o, rect.bottom + o, radius + o, radius + o, glow);
+        // Outer glow: thin rings across the glow's room, each a little fainter, so it fades out smoothly. Three
+        // wide strokes left visible bands once the glow took an app's colour at a stronger alpha. The hardware
+        // layer caches the result, so the rings cost one draw, not one per frame of a fade.
+        if (!flat || halo) {
+            int rings = 12;
+            float step = GLOW_DP * density / rings;   // the glow's own 6dp, not the halo's wider inset
+            int alpha = flat ? glowAlpha / 2 : glowAlpha;
+            glow.setStrokeWidth(step + 0.5f);
+            for (int i = 0; i < rings; i++) {
+                float o = step * (i + 0.5f);
+                float t = 1f - (float) i / rings;
+                glow.setColor(Math.round(alpha * t) << 24 | glowRgb);
+                canvas.drawRoundRect(rect.left - o, rect.top - o, rect.right + o, rect.bottom + o, radius + o, radius + o, glow);
+            }
+        }
+        if (flat) {
+            canvas.drawRoundRect(rect, radius, radius, rim);
+            return;
         }
 
         canvas.drawRoundRect(rect, radius, radius, fill);
